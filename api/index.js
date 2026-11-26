@@ -1218,26 +1218,58 @@ const handlers = [
   hitApi71, hitApi72,
 ];
 
+function parseAmount(rawAmount) {
+  const parsed = Number.parseInt(String(rawAmount ?? "1").trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, 200); // Vercel serverless timeout এড়াতে প্রতি রিকোয়েস্টে সর্বোচ্চ ২০ রাউন্ড
+}
+
 app.get(["/", "/send"], async (req, res) => {
   const phone = String(req.query.phone || "").trim();
   if (!phone) {
     return res.status(400).json({
       status: "error",
-      message: "Please provide a phone parameter. Example: /send?phone=01700000000",
+      message:
+        "Please provide a phone parameter. Example: /send?phone=01700000000&amount=2 developed by Efty",
     });
   }
 
+  const amount = parseAmount(req.query.amount ?? req.query.ammount);
   const start = Date.now();
-  const settled = await Promise.allSettled(handlers.map((fn) => fn(phone)));
-  const results = settled.map((item, idx) =>
-    item.status === "fulfilled"
-      ? item.value
-      : { api: handlers[idx].name, status: "error", error: String(item.reason) }
+
+  const tasks = [];
+  for (let round = 1; round <= amount; round++) {
+    for (let idx = 0; idx < handlers.length; idx++) {
+      const fn = handlers[idx];
+      tasks.push({ round, idx, fn });
+    }
+  }
+
+  const settled = await Promise.allSettled(
+    tasks.map(async ({ round, fn }) => {
+      const data = await fn(phone);
+      return { round, ...data };
+    })
   );
+
+  const results = settled.map((item, i) => {
+    const task = tasks[i];
+    if (item.status === "fulfilled") {
+      return item.value;
+    }
+    return {
+      round: task.round,
+      api: task.fn.name,
+      status: "error",
+      error: String(item.reason),
+    };
+  });
 
   return res.json({
     phone,
-    total_apis: results.length,
+    amount,
+    unique_handlers: handlers.length,
+    total_executions: results.length,
     time_taken_seconds: Number(((Date.now() - start) / 1000).toFixed(3)),
     results,
   });
